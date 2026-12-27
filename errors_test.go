@@ -76,6 +76,25 @@ func TestParseSyntaxErrors(t *testing.T) {
 	want.Contains(err.Error(), "column")
 }
 
+// TestParseRefusesTooManyTokens states the ceiling of a program: a query that
+// could nest the parser past the stack of the process is ErrSyntax, whether it
+// arrives as text or from the builder.
+func TestParseRefusesTooManyTokens(t *testing.T) {
+	t.Parallel()
+
+	nested := strings.Repeat("(", 1_000_000)
+	err := parseErr(t, "where "+nested)
+	require.ErrorIs(t, err, tq.ErrSyntax)
+	assert.Contains(t, err.Error(), "too many tokens")
+	_, err = tq.NewProgram(tq.Where(tq.Expression(nested))).Run(tq.Table{}, tq.Options{})
+	require.ErrorIs(t, err, tq.ErrSyntax)
+
+	signs := strings.Repeat("-", 1<<15-3) // where, the number and the end are tokens too
+	_, err = tq.Parse(tq.Query("where " + signs + "1"))
+	require.NoError(t, err)
+	require.ErrorIs(t, parseErr(t, "where -"+signs+"1"), tq.ErrSyntax)
+}
+
 // runErr runs a query over input expecting a run failure.
 func runErr(t *testing.T, query, input string, opts tq.Options) error {
 	t.Helper()
@@ -168,6 +187,18 @@ func TestStrict(t *testing.T) {
 	want.Contains(err.Error(), "column bad")
 	want.Contains(err.Error(), "row 2")
 
+	// #LIMIT! and an error value in the data count too; text that looks like an
+	// error does not.
+	for _, query := range []string{`derive big = rept("x", 10^9)`, `where rept("x", 10^9) = 1`} {
+		err = runErr(t, query, repos, tq.Options{IsStrict: true})
+		require.ErrorIs(t, err, tq.ErrStrict, query)
+		want.Contains(err.Error(), "#LIMIT!")
+	}
+	require.ErrorIs(t, runErr(t, "derive b = [a]", "a\n#N/A\n", tq.Options{IsStrict: true}), tq.ErrStrict)
+	text, err := runQuery(t, `derive b = "#N/A"`, "a\n1\n", tq.Options{IsStrict: true})
+	require.NoError(t, err)
+	want.Equal("a\tb\n1\t#N/A\n", text)
+
 	err = runErr(t, "group lang { m = avg([name]) }", repos, tq.Options{IsStrict: true})
 	require.ErrorIs(t, err, tq.ErrStrict)
 	want.Contains(err.Error(), "column m")
@@ -176,9 +207,8 @@ func TestStrict(t *testing.T) {
 	_, err = runQuery(t, "derive bad = [stars] / 0", repos, tq.Options{})
 	want.NoError(err)
 
-	// A non-boolean predicate is no author error even under strict: the
-	// `(expr)=TRUE` wrapper's #VALUE! is an artifact, so the row drops
-	// without aborting.
+	// A predicate that is not a boolean is no error even under strict: the row
+	// drops without aborting.
 	out, err := runQuery(t, "where [name]", repos, tq.Options{IsStrict: true})
 	want.NoError(err)
 	want.Equal("name\tstars\tforks\tlang\n", out)

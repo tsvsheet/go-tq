@@ -15,8 +15,8 @@ type headerName string
 type columnCount int
 
 // schema is the column shape a stage plans against: the header names (header
-// mode) and the width. Transitions always produce fresh name slices, so the
-// caller's table header is never mutated.
+// mode) and the width. Each transition makes a fresh name slice, so the caller's
+// table header stays as it was.
 type schema struct {
 	names     []string
 	width     columnCount
@@ -32,7 +32,7 @@ func (s schema) headerRow() []string {
 }
 
 // resolve maps one column reference to its 0-based position: an index checks
-// the width, a name matches the header exactly and case-sensitively, first
+// the width, a name matches the header case-sensitively, first
 // match winning (§4). A name is unresolvable headerless (ErrHeaderless).
 func (s schema) resolve(c ast.Column) (exec.Position, error) {
 	if c.IsIndex {
@@ -70,7 +70,7 @@ func (s schema) resolveAll(cols []ast.Column) (exec.Positions, error) {
 	return at, nil
 }
 
-// project is the schema after a select: exactly the listed columns, in order.
+// project is the schema after a select: the listed columns, in order.
 func (s schema) project(at exec.Positions) schema {
 	if !s.hasHeader {
 		return schema{width: columnCount(len(at))}
@@ -105,7 +105,7 @@ func (s schema) rename(at exec.Position, to headerName) schema {
 }
 
 // target resolves a derive assignment's destination: an existing name is
-// replaced in place; otherwise the column appends. Headerless names never
+// replaced in place; otherwise the column appends. Headerless names do not
 // match (they are unemitted syntax, ADR 0003), so every assignment appends.
 func (s schema) target(name headerName) (exec.Position, schema) {
 	if s.hasHeader {

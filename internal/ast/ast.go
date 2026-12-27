@@ -12,7 +12,7 @@ import "strconv"
 // ProgramText is the source of a whole tq program.
 type ProgramText string
 
-// ExprText is the source of one tq expression, exactly as authored.
+// ExprText is the source of one tq expression, as authored.
 type ExprText string
 
 // ColumnContent is the text of a column reference without its brackets: the
@@ -82,7 +82,7 @@ type Expr struct {
 }
 
 // Assignment is one `name = expr` (derive or group aggregate). The name is
-// introduced verbatim — bracket content included — never a positional index:
+// introduced verbatim — bracket content included — and is not a positional index:
 // per SPECIFICATION §4 a digits-only name is an (unusual) header name, which
 // stays reachable by position or a later rename.
 type Assignment struct {

@@ -35,8 +35,15 @@ func (c errorCollector) SyntaxError(
 	}
 }
 
+// maxTokens is how many tokens a program or an expression may have. The parser
+// nests once for each open parenthesis and sign, so the number of tokens bounds
+// its stack. Go ends the whole process when a stack passes its ceiling.
+const maxTokens = 1 << 15
+
 // newParser wires the lifted lexer and parser over src with a fresh error
-// collector replacing the default console listeners.
+// collector replacing the default console listeners. A source with more than
+// maxTokens tokens is refused before it is parsed: the collector then holds the
+// error, and the parser is empty.
 func newParser(src sourceText) (*errorCollector, *grammar.TqParser) {
 	collector := &errorCollector{sink: &errorSink{}}
 
@@ -44,7 +51,21 @@ func newParser(src sourceText) (*errorCollector, *grammar.TqParser) {
 	lexer.RemoveErrorListeners()
 	lexer.AddErrorListener(collector)
 
-	parser := grammar.NewTqParser(antlr.NewCommonTokenStream(lexer, antlr.TokenDefaultChannel))
+	tokens := antlr.NewCommonTokenStream(lexer, antlr.TokenDefaultChannel)
+	tokens.Fill()
+	if count := len(tokens.GetAllTokens()); count > maxTokens {
+		collector.sink.err = constants.ErrSyntax.With(
+			nil,
+			"message",
+			"too many tokens",
+			"tokens",
+			count,
+			"max",
+			maxTokens,
+		)
+		tokens = antlr.NewCommonTokenStream(grammar.NewTqLexer(antlr.NewInputStream("")), antlr.TokenDefaultChannel)
+	}
+	parser := grammar.NewTqParser(tokens)
 	parser.RemoveErrorListeners()
 	parser.AddErrorListener(collector)
 	return collector, parser
@@ -129,8 +150,8 @@ func (l exprListener) EnterTqColumnExpr(ctx *grammar.TqColumnExprContext) {
 	})
 }
 
-// EnterTqStringExpr records a string literal's span: splicing must not
-// normalize whitespace inside it.
+// EnterTqStringExpr records a string literal's span: splicing keeps the
+// whitespace inside it.
 func (l exprListener) EnterTqStringExpr(ctx *grammar.TqStringExprContext) {
 	tok := ctx.STRING().GetSymbol()
 	l.sink.info.Strings = append(l.sink.info.Strings, Span{Start: tok.GetStart(), Stop: tok.GetStop()})

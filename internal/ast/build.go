@@ -128,7 +128,7 @@ func buildAssigns(src ProgramText, all []grammar.IAssignmentContext) []Assignmen
 
 // columnNameText reads an introduced name (derive target, rename target, group
 // aggregate): bracket content verbatim, or the bare identifier. Digits-only
-// content introduces a digits-only NAME here, never an index (SPECIFICATION §4:
+// content introduces a digits-only NAME here, not an index (SPECIFICATION §4:
 // such a header stays reachable by position).
 func columnNameText(ctx grammar.IColumnNameContext) string {
 	c := ctx.(*grammar.ColumnNameContext)

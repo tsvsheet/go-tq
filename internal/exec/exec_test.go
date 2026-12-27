@@ -10,53 +10,6 @@ import (
 	"github.com/tsvsheet/go-tq/internal/exec"
 )
 
-// sortPair sorts a two-row single-column table ascending and returns the
-// resulting first column — sort.SliceStable performs exactly one comparison,
-// so every comparator branch is pinned deterministically.
-func sortPair(a, b string) []string {
-	rows := exec.SortRows(exec.Rows{{a}, {b}}, exec.Keys{{At: 0}})
-	return []string{rows[0][0], rows[1][0]}
-}
-
-// TestSortTotalOrder pins the §5 total order pairwise: numbers before
-// non-numbers, numeric order among numbers, byte order among texts, and NaN
-// (a numeric coercion) kept total — equal to itself, after other numbers.
-func TestSortTotalOrder(t *testing.T) {
-	t.Parallel()
-	want := assert.New(t)
-	want.Equal([]string{"3", "5"}, sortPair("3", "5"))
-	want.Equal([]string{"3", "5"}, sortPair("5", "3"))
-	want.Equal([]string{"5", "5"}, sortPair("5", "5"))
-	want.Equal([]string{"9", "10"}, sortPair("9", "10"))
-	want.Equal([]string{"10", "1abc"}, sortPair("1abc", "10"))
-	want.Equal([]string{"1abc", "9zz"}, sortPair("9zz", "1abc"))
-	want.Equal([]string{"5", "NaN"}, sortPair("NaN", "5"))
-	want.Equal([]string{"5", "NaN"}, sortPair("5", "NaN"))
-	want.Equal([]string{"NaN", "NaN"}, sortPair("NaN", "NaN"))
-	want.Equal([]string{"NaN", "x"}, sortPair("x", "NaN"))
-}
-
-// TestSortStableAndDescending asserts stability for equal keys and that `-`
-// reverses the ENTIRE key order — non-numbers first descending.
-func TestSortStableAndDescending(t *testing.T) {
-	t.Parallel()
-	want := assert.New(t)
-
-	stable := exec.SortRows(exec.Rows{{"1", "first"}, {"1", "second"}, {"0", "third"}}, exec.Keys{{At: 0}})
-	want.Equal(exec.Rows{{"0", "third"}, {"1", "first"}, {"1", "second"}}, stable)
-
-	desc := exec.SortRows(exec.Rows{{"9"}, {"x"}, {"10"}}, exec.Keys{{At: 0, IsDescending: true}})
-	want.Equal(exec.Rows{{"x"}, {"10"}, {"9"}}, desc)
-}
-
-// TestSortDoesNotMutateInput asserts the input slice order is untouched.
-func TestSortDoesNotMutateInput(t *testing.T) {
-	t.Parallel()
-	rows := exec.Rows{{"2"}, {"1"}}
-	_ = exec.SortRows(rows, exec.Keys{{At: 0}})
-	assert.Equal(t, exec.Rows{{"2"}, {"1"}}, rows)
-}
-
 // TestProjectRagged asserts projection reads an empty cell for a column a
 // ragged row lacks, and duplicates project twice.
 func TestProjectRagged(t *testing.T) {

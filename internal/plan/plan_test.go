@@ -54,8 +54,8 @@ func headed(names ...string) plan.Shape {
 }
 
 // TestCompilerFailurePaths asserts every plan-time compile call site
-// propagates a seam failure: the where keep and raw forms, a derive
-// assignment, and a group aggregate's eager height-1 compile.
+// propagates a seam failure: a where predicate, a derive assignment, and a group
+// aggregate's eager height-1 compile.
 func TestCompilerFailurePaths(t *testing.T) {
 	t.Parallel()
 	where := program(ast.Stage{Verb: ast.VerbWhere, Expr: ast.Expr{Src: "[a] > 1"}})
@@ -71,8 +71,7 @@ func TestCompilerFailurePaths(t *testing.T) {
 		prog ast.Program
 		from int
 	}{
-		"where keep form":       {prog: where, from: 1},
-		"where raw form":        {prog: where, from: 2},
+		"where predicate":       {prog: where, from: 1},
 		"derive assignment":     {prog: derive, from: 1},
 		"group eager aggregate": {prog: grouped, from: 1},
 	}
@@ -126,7 +125,7 @@ func TestSpliceWideColumns(t *testing.T) {
 	derive := program(ast.Stage{Verb: ast.VerbDerive, Assigns: []ast.Assignment{
 		{Name: "x", Expr: ast.Expr{Src: "[27] & [28]"}},
 	}})
-	p, err := plan.New(derive, plan.Shape{Width: 28}, plan.Options{})
+	p, err := plan.New(derive, plan.Shape{Width: 28}, plan.Options{Compile: plan.Compile})
 	require.NoError(t, err)
 	row := make([]string, 28)
 	row[26], row[27] = "AA-val", "AB-val"
@@ -142,7 +141,7 @@ func TestSpliceWideColumns(t *testing.T) {
 func TestSpliceNormalizesWhitespaceOutsideStrings(t *testing.T) {
 	t.Parallel()
 	where := program(ast.Stage{Verb: ast.VerbWhere, Expr: ast.Expr{Src: "[a]\t<>\n\r\"x\ty\""}})
-	p, err := plan.New(where, headed("a"), plan.Options{})
+	p, err := plan.New(where, headed("a"), plan.Options{Compile: plan.Compile})
 	require.NoError(t, err)
 	rows, err := p.Run(exec.Rows{{"q"}, {"x\ty"}})
 	require.NoError(t, err)
@@ -158,11 +157,15 @@ func TestHeaderTravel(t *testing.T) {
 		{Verb: ast.VerbRename, Renames: []ast.RenamePair{{From: ast.Column{Name: "a"}, To: "z"}}},
 		{Verb: ast.VerbDerive, Assigns: []ast.Assignment{{Name: "d", Expr: ast.Expr{Src: "1"}}}},
 	}}
-	p, err := plan.New(prog, headed("a", "b"), plan.Options{})
+	p, err := plan.New(prog, headed("a", "b"), plan.Options{Compile: plan.Compile})
 	require.NoError(t, err)
 	want.Equal([]string{"z", "b", "d"}, p.Header())
 
-	headless, err := plan.New(program(ast.Stage{Verb: ast.VerbLimit, Count: 1}), plan.Shape{Width: 2}, plan.Options{})
+	headless, err := plan.New(
+		program(ast.Stage{Verb: ast.VerbLimit, Count: 1}),
+		plan.Shape{Width: 2},
+		plan.Options{Compile: plan.Compile},
+	)
 	require.NoError(t, err)
 	want.Nil(headless.Header())
 }
@@ -172,7 +175,7 @@ func TestHeaderTravel(t *testing.T) {
 func TestNegativeCount(t *testing.T) {
 	t.Parallel()
 	for _, verb := range []ast.Verb{ast.VerbLimit, ast.VerbOffset} {
-		_, err := plan.New(program(ast.Stage{Verb: verb, Count: -1}), headed("a"), plan.Options{})
+		_, err := plan.New(program(ast.Stage{Verb: verb, Count: -1}), headed("a"), plan.Options{Compile: plan.Compile})
 		require.Error(t, err)
 		assert.ErrorIs(t, err, constants.ErrSyntax)
 	}

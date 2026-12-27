@@ -49,7 +49,7 @@ type exprPlan struct {
 
 // exprPlan dissects and resolves one expression: re-parse for spans, reject
 // raw A1/sheet-qualified references (ErrCellRef, ADR 0002 — tq addresses
-// columns, never cells), and resolve every column reference against the
+// columns, not cells), and resolve every column reference against the
 // schema.
 func (p planner) exprPlan(e ast.Expr, s schema) (exprPlan, error) {
 	info, err := ast.ParseExprInfo(e.Src)

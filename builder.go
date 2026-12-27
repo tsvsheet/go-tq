@@ -15,13 +15,8 @@ type Column string
 
 // ColumnName is a column name being introduced — a derive target, a rename
 // target, or a group aggregate name — taken verbatim (digits-only text
-// introduces a digits-only name, never an index).
+// introduces a digits-only name, not an index).
 type ColumnName string
-
-// Expression is one tq expression in tsvsheet formula syntax (the pipe sugar
-// excluded — `|` belongs to stages), exactly as it would appear in a program.
-// A builder expression is validated at Run's plan step (ErrSyntax).
-type Expression string
 
 // RowCount is a limit/offset row count; a negative count is rejected at
 // Run's plan step (ErrSyntax), matching the grammar's non-negative literals.
@@ -63,8 +58,7 @@ func NewProgram(stages ...Stage) Program {
 	return Program{prog: ast.Program{Stages: built}}
 }
 
-// Select projects and reorders to exactly the listed columns (duplicates
-// allowed).
+// Select projects and reorders to the listed columns (duplicates allowed).
 func Select(cols ...Column) Stage {
 	return Stage{stage: ast.Stage{Verb: ast.VerbSelect, Columns: astColumns(cols)}}
 }
@@ -74,7 +68,7 @@ func Drop(cols ...Column) Stage {
 	return Stage{stage: ast.Stage{Verb: ast.VerbDrop, Columns: astColumns(cols)}}
 }
 
-// Where keeps rows whose predicate value is exactly TRUE.
+// Where keeps rows whose predicate value is the boolean TRUE.
 func Where(expr Expression) Stage {
 	return Stage{stage: ast.Stage{Verb: ast.VerbWhere, Expr: astExpr(expr)}}
 }

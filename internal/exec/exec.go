@@ -1,12 +1,13 @@
 // Package exec executes planned pipeline stages over the table model
 // (SPECIFICATION §3–§6): plain verbs over rows of raw cell texts, with every
 // expression already resolved and compiled by internal/plan and evaluated
-// through the go-tsvsheet seam. Executors never mutate their input rows — a
+// through the go-tsvsheet seam. Executors do not change their input rows — a
 // Program is reusable across concurrent runs — and a reference to a cell a
 // ragged row lacks reads an empty cell (§2).
 package exec
 
 import (
+	"strconv"
 	"strings"
 
 	tsvsheet "github.com/tsvsheet/go-tsvsheet"
@@ -50,11 +51,23 @@ type ColumnLabel string
 // cellText is one cell's raw text.
 type cellText string
 
-// Env is the per-run evaluation environment shared by every stage: the
-// compute options handed to every expression evaluation, and strict mode.
+// Env is the per-run evaluation environment shared by every stage: the engine
+// pass that evaluates every expression, and strict mode.
 type Env struct {
-	Compute  tsvsheet.ComputeOptions
+	Pass     tsvsheet.Pass
 	IsStrict bool
+}
+
+// value evaluates a compiled expression against a grid. In strict mode an error
+// value is ErrStrict: it names the value, the column or predicate that produced
+// it, and the row's 1-based position in the failing stage's input.
+func (e Env) value(cell Compiled, g tsvsheet.Grid, at RowNumber) (tsvsheet.Value, error) {
+	v := e.Pass.Eval(cell.Expr, g)
+	if e.IsStrict && v.IsError() {
+		return tsvsheet.Value{}, constants.ErrStrict.With(nil,
+			"value", tsvsheet.FormatValue(v), "column", cell.Name, "row", at)
+	}
+	return v, nil
 }
 
 // Compiled is one compiled stage expression with the label strict reports use.
@@ -63,38 +76,19 @@ type Compiled struct {
 	Name ColumnLabel
 }
 
-// Predicate is a compiled where predicate. Keep is the `(expr)=TRUE` form the
-// filter evaluates — its TRUE result proves the raw value is the boolean TRUE,
-// not the string "TRUE", which the tsvsheet comparison rejects as #VALUE! —
-// so "exactly TRUE" (§6) is decided by the engine's own typing, never by text.
-// Raw is the author's expression, evaluated only when strict mode must decide
-// whether an error result was the author's or a wrapper artifact.
+// Predicate is a compiled where predicate and the width of the rows it reads.
 type Predicate struct {
-	Keep  tsvsheet.Expr
-	Raw   Compiled
+	Cell  Compiled
 	Width Width
 }
 
 // Assign is one compiled derive assignment: the expression and its resolved
 // target — an existing position to replace in place, or the row's current
-// width to append (plan guarantees At is one of the two).
+// width to append. The planner produces no other position.
 type Assign struct {
 	Cell Compiled
 	At   Position
 }
-
-// HeightCompiler compiles a group aggregate for a group of h rows, caching by
-// height (the plan layer provides it, splicing whole-column ranges C1:Ch).
-type HeightCompiler func(h Height) (tsvsheet.Expr, error)
-
-// Agg is one compiled group aggregate.
-type Agg struct {
-	CompileAt HeightCompiler
-	Name      ColumnLabel
-}
-
-// trueText is the canonical text of the boolean TRUE value.
-const trueText = "TRUE"
 
 // cellAt reads the cell at a column position; a ragged row reads empty (§2).
 func cellAt(row Row, at Position) string {
@@ -104,9 +98,9 @@ func cellAt(row Row, at Position) string {
 	return ""
 }
 
-// padded is row normalized to exactly width cells: short rows pad with empty
-// cells, cells beyond the schema have no column and are dropped. The result is
-// always a fresh slice.
+// padded is row normalized to width cells: short rows pad with empty
+// cells, cells beyond the schema have no column and are dropped. The result is a
+// fresh slice.
 func padded(row Row, width Width) []string {
 	out := make([]string, width)
 	copy(out, row)
@@ -128,33 +122,7 @@ func gridOf(rows Rows, width Width) tsvsheet.Grid {
 	return g
 }
 
-// evalText evaluates a compiled expression against a grid and renders the
-// canonical cell text — arrays reduced to their scalar-context value.
-func evalText(expr tsvsheet.Expr, g tsvsheet.Grid, env Env) string {
-	return tsvsheet.FormatValue(expr.Eval(g, env.Compute))
-}
-
-// isErrorText reports whether a computed cell text is a spreadsheet error
-// value — exactly the engine's closed set, which round-trips through
-// FormatValue by construction.
-func isErrorText(s cellText) bool {
-	switch tsvsheet.ErrorValue(s) {
-	case tsvsheet.ErrRef, tsvsheet.ErrValue, tsvsheet.ErrName, tsvsheet.ErrDiv, tsvsheet.ErrCirc,
-		tsvsheet.ErrNA, tsvsheet.ErrNum, tsvsheet.ErrNull, tsvsheet.ErrSpill, tsvsheet.ErrImport:
-		return true
-	default:
-		return false
-	}
-}
-
-// strictReport is the ErrStrict failure for one error value: the value, the
-// column (or predicate) that produced it, and the row's 1-based position in
-// the failing stage's input.
-func strictReport(value cellText, column ColumnLabel, row RowNumber) error {
-	return constants.ErrStrict.With(nil, "value", value, "column", column, "row", row)
-}
-
-// Project keeps exactly the listed columns, in order; duplicates repeat.
+// Project keeps the listed columns, in order; duplicates repeat.
 func Project(rows Rows, at Positions) Rows {
 	out := make(Rows, len(rows))
 	for i, row := range rows {
@@ -187,41 +155,21 @@ func dropRow(row Row, dropped Selection) []string {
 	return cells
 }
 
-// Filter keeps rows whose predicate value is exactly TRUE (§6). Any other
-// value drops the row; under strict mode an error value aborts instead.
+// Filter keeps rows whose predicate value is the boolean TRUE (§6). Any other
+// value drops the row, the number 1 and the text TRUE included; under strict mode
+// an error value aborts instead. Each row costs one evaluation.
 func Filter(rows Rows, p Predicate, env Env) (Rows, error) {
 	out := make(Rows, 0, len(rows))
 	for i, row := range rows {
-		keep, err := keepRow(Row(row), p, env, RowNumber(i+1))
+		v, err := env.value(p.Cell, rowGrid(row, p.Width), RowNumber(i+1))
 		if err != nil {
 			return nil, err
 		}
-		if keep {
+		if v.IsTrue() {
 			out = append(out, row)
 		}
 	}
 	return out, nil
-}
-
-// keepRow decides one row with a single evaluation of the `(expr)=TRUE` form
-// on the common path — one expression evaluation per row, so a side-effecting
-// predicate (IMPORT*) fires once. An error result needs disambiguating only
-// under strict mode: the wrapper turns every non-boolean raw value into
-// #VALUE!, so exactly then the raw predicate is evaluated to tell an authentic
-// author error (abort) from a wrapper artifact (drop).
-func keepRow(row Row, p Predicate, env Env, at RowNumber) (bool, error) {
-	g := rowGrid(row, p.Width)
-	text := cellText(evalText(p.Keep, g, env))
-	if text == trueText {
-		return true, nil
-	}
-	if !env.IsStrict || !isErrorText(text) {
-		return false, nil
-	}
-	if raw := cellText(evalText(p.Raw.Expr, g, env)); isErrorText(raw) {
-		return false, strictReport(raw, p.Raw.Name, at)
-	}
-	return false, nil
 }
 
 // DeriveRows applies the assignments to every row, left to right, appending or
@@ -244,11 +192,11 @@ func DeriveRows(rows Rows, width Width, assigns []Assign, env Env) (Rows, error)
 func deriveRow(row Row, width Width, assigns []Assign, env Env, at RowNumber) ([]string, error) {
 	cur := padded(row, width)
 	for _, a := range assigns {
-		text := evalText(a.Cell.Expr, tsvsheet.Grid{cur}, env)
-		if env.IsStrict && isErrorText(cellText(text)) {
-			return nil, strictReport(cellText(text), a.Cell.Name, at)
+		v, err := env.value(a.Cell, tsvsheet.Grid{cur}, at)
+		if err != nil {
+			return nil, err
 		}
-		cur = place(cur, a.At, cellText(text))
+		cur = place(cur, a.At, cellText(tsvsheet.FormatValue(v)))
 	}
 	return cur, nil
 }
@@ -260,14 +208,6 @@ func place(cells Row, at Position, text cellText) []string {
 		return cells
 	}
 	return append(cells, string(text))
-}
-
-// SortRows is the stable multi-key sort in the §5 total order. The input order
-// is preserved for equal keys; the input slice is never mutated.
-func SortRows(rows Rows, keys Keys) Rows {
-	out := append(Rows{}, rows...)
-	stableSort(out, keys)
-	return out
 }
 
 // LimitRows keeps the first n rows; a bound beyond the row count keeps all.
@@ -302,84 +242,14 @@ func DistinctRows(rows Rows, at Positions) Rows {
 	return out
 }
 
-// keyOf is a row's raw-text key over the given columns. Cells cannot contain
-// TAB (the grid reader splits on it), so the join is collision-free.
+// keyOf is a row's raw-text key over the given columns. Each cell goes in with
+// its length, so two different rows have two different keys, whatever their cells
+// hold.
 func keyOf(row Row, at Positions) string {
-	parts := make([]string, len(at))
-	for i, p := range at {
-		parts[i] = cellAt(row, p)
+	var key strings.Builder
+	for _, p := range at {
+		cell := cellAt(row, p)
+		_, _ = key.WriteString(strconv.Itoa(len(cell)) + ":" + cell)
 	}
-	return strings.Join(parts, "\t")
-}
-
-// group is one partition: its rows and its first row's 1-based position.
-type group struct {
-	rows  Rows
-	first RowNumber
-}
-
-// GroupRows partitions by key equality on raw cell text and emits one row per
-// group in first-appearance order: key columns first, then one column per
-// aggregate, each evaluated against the whole group's grid (§3, §5).
-func GroupRows(rows Rows, width Width, keys Positions, aggs []Agg, env Env) (Rows, error) {
-	groups := partition(rows, keys)
-	out := make(Rows, 0, len(groups))
-	for _, g := range groups {
-		row, err := groupRow(g, width, keys, aggs, env)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, row)
-	}
-	return out, nil
-}
-
-// partition splits rows into groups by key, in first-appearance order.
-func partition(rows Rows, keys Positions) []group {
-	index := map[string]int{}
-	groups := make([]group, 0)
-	for i, row := range rows {
-		k := keyOf(Row(row), keys)
-		gi, ok := index[k]
-		if !ok {
-			gi = len(groups)
-			index[k] = gi
-			groups = append(groups, group{first: RowNumber(i + 1)})
-		}
-		groups[gi].rows = append(groups[gi].rows, row)
-	}
-	return groups
-}
-
-// groupRow emits one group's output row: the key cells from its first row,
-// then each aggregate compiled for the group's height and evaluated against
-// the group grid.
-func groupRow(g group, width Width, keys Positions, aggs []Agg, env Env) ([]string, error) {
-	grid := gridOf(g.rows, width)
-	out := make([]string, 0, len(keys)+len(aggs))
-	for _, at := range keys {
-		out = append(out, cellAt(Row(g.rows[0]), at))
-	}
-	for _, a := range aggs {
-		text, err := aggText(a, grid, env, g.first)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, text)
-	}
-	return out, nil
-}
-
-// aggText computes one aggregate cell, aborting under strict mode when the
-// value is an error value (reported at the group's first input row).
-func aggText(a Agg, grid tsvsheet.Grid, env Env, first RowNumber) (string, error) {
-	expr, err := a.CompileAt(Height(len(grid)))
-	if err != nil {
-		return "", err
-	}
-	text := evalText(expr, grid, env)
-	if env.IsStrict && isErrorText(cellText(text)) {
-		return "", strictReport(cellText(text), a.Name, first)
-	}
-	return text, nil
+	return key.String()
 }
