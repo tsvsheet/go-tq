@@ -105,6 +105,12 @@ func TestGolden(t *testing.T) {
 			want:  "name\tratio\nalpha\t500\nbeta\t450\ndelta\t450\n",
 		},
 		{
+			name:  "derive replaces the first column in place",
+			query: "derive name = upper([name]) | limit 1",
+			input: repos,
+			want:  "name\tstars\tforks\tlang\nALPHA\t1500\t3\tgo\n",
+		},
+		{
 			name:  "derive replaces in place and applies left to right",
 			query: "derive stars = [stars] * 2, big = [stars] > 3000 | select name, stars, big",
 			input: repos,

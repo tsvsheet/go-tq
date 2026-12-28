@@ -140,6 +140,8 @@ func TestRowsWithoutAHeaderAreHeaderless(t *testing.T) {
 
 	_, err = tq.NewProgram(tq.Select("a")).Run(table, tq.Options{})
 	require.ErrorIs(t, err, tq.ErrHeaderless)
+	_, err = tq.NewProgram(tq.Select("a")).Run(tq.Table{Rows: table.Rows[:1]}, tq.Options{})
+	require.ErrorIs(t, err, tq.ErrHeaderless, "one row is as headerless as two")
 	_, err = tq.NewProgram(tq.Select("a")).Run(tq.Table{}, tq.Options{})
 	require.ErrorIs(t, err, tq.ErrUnknownColumn, "an empty input in header mode has no column a")
 }

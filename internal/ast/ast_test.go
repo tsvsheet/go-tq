@@ -2,6 +2,8 @@ package ast_test
 
 import (
 	"errors"
+	"io"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -169,4 +171,26 @@ func TestParseExprInfoErrors(t *testing.T) {
 		require.Error(t, err, "source %q", src)
 		want.True(errors.Is(err, constants.ErrSyntax), "source %q: %v", src, err)
 	}
+}
+
+// TestARefusedProgramPrintsNothing asserts that a syntax error is the caller's
+// to report: the parser's own habit of writing it to standard error is off, for
+// a character no token starts with and for a token out of place.
+func TestARefusedProgramPrintsNothing(t *testing.T) {
+	read, write, err := os.Pipe()
+	require.NoError(t, err)
+	stderr := os.Stderr
+	os.Stderr = write
+	t.Cleanup(func() { os.Stderr = stderr })
+
+	for _, src := range []ast.ProgramText{"select ^", "select | |"} {
+		_, err = ast.ParseProgram(src)
+		require.ErrorIs(t, err, constants.ErrSyntax)
+	}
+
+	os.Stderr = stderr
+	require.NoError(t, write.Close())
+	printed, err := io.ReadAll(read)
+	require.NoError(t, err)
+	assert.Empty(t, string(printed))
 }

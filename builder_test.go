@@ -179,3 +179,16 @@ func TestBuilderGroupByNoKeys(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "n\n3\n", out)
 }
+
+// TestBuilderReadsBracketsOnlyInPairs asserts that a column loses its brackets
+// only when it has both, and that an empty pair names the column without a name.
+func TestBuilderReadsBracketsOnlyInPairs(t *testing.T) {
+	t.Parallel()
+
+	for column, name := range map[tq.Column]string{"[a]": "a", "[a": "[a", "a]": "a]", "[": "[", "]": "]", "[]": ""} {
+		table := tq.Table{Header: []string{"other", name}, Rows: [][]string{{"no", "yes"}}}
+		out, err := tq.NewProgram(tq.Select(column)).Run(table, tq.Options{})
+		require.NoError(t, err, column)
+		assert.Equal(t, [][]string{{"yes"}}, out.Rows, column)
+	}
+}

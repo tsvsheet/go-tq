@@ -247,9 +247,46 @@ func TestReadTableLimit(t *testing.T) {
 	require.Error(t, err)
 	want.True(errors.Is(err, tq.ErrLimit), "got %v", err)
 
+	_, err = tq.ReadTable(strings.NewReader(repos), tq.Options{MaxCells: 1})
+	want.ErrorIs(err, tq.ErrLimit, "one cell is a bound, not the absence of one")
+
 	_, err = tq.ReadTable(strings.NewReader(repos), tq.Options{MaxCells: 20})
 	want.NoError(err)
 
 	_, err = tq.ReadTable(strings.NewReader(repos), tq.Options{})
 	want.NoError(err)
+}
+
+// TestIndexesFollowTheWidthOfTheStageBefore asserts that a stage's last column
+// is the last index the next one accepts: dropping takes one away, assigning a
+// new name adds one, and a table without a cell has none.
+func TestIndexesFollowTheWidthOfTheStageBefore(t *testing.T) {
+	t.Parallel()
+	want := assert.New(t)
+	headerless := tq.Options{IsHeaderless: true}
+
+	for _, tc := range []struct {
+		accepted, refused, input string
+		opts                     tq.Options
+	}{
+		{accepted: "drop stars | select [3]", refused: "drop stars | select [4]", input: repos},
+		{accepted: "drop [2] | select [2]", refused: "drop [2] | select [3]", input: "a\tb\tc\n", opts: headerless},
+		{accepted: "derive x = 1 | select [5]", refused: "derive x = 1 | select [6]", input: repos},
+		{accepted: "derive x = 1 | select [2]", refused: "derive x = 1 | select [3]", input: "a\n", opts: headerless},
+		{accepted: "limit 1", refused: "select [1]", input: "", opts: headerless},
+	} {
+		_, err := runQuery(t, tc.accepted, tc.input, tc.opts)
+		want.NoError(err, tc.accepted)
+		want.ErrorIs(runErr(t, tc.refused, tc.input, tc.opts), tq.ErrUnknownColumn, tc.refused)
+	}
+}
+
+// TestStrictNamesTheFirstRowOfAGroup asserts the row a group's failure is
+// reported at: the first input row of that group, counted from one.
+func TestStrictNamesTheFirstRowOfAGroup(t *testing.T) {
+	t.Parallel()
+
+	err := runErr(t, "group lang { spread = 1 / (counta([name]) - 1) }", repos, tq.Options{IsStrict: true})
+	require.ErrorIs(t, err, tq.ErrStrict)
+	assert.Contains(t, err.Error(), "row 3")
 }
